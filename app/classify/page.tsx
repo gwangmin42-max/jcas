@@ -1,52 +1,40 @@
 "use client";
 
 import { useState } from "react";
-import HsLookup from "@/components/HsLookup";
-import type { Analysis, ClassifyInput, ClipCaseRef, Enriched, GoodsDesc, Opinion, TextSection } from "@/lib/classify";
-
-type Result = { input: ClassifyInput; analysis: Analysis; enriched: Enriched[] };
-const CONF = { high: "높음", medium: "보통", low: "낮음" } as const;
-const EMPTY: ClassifyInput = { name: "", usage: "", material: "", structure: "", spec: "", extra: "" };
+import type { ClipCaseRef, GoodsDesc, TextSection } from "@/lib/classify";
+import type { FindResult } from "@/lib/hsFinder";
 
 export default function ClassifyPage() {
-  const [form, setForm] = useState<ClassifyInput>(EMPTY);
-  const [res, setRes] = useState<Result | null>(null);
-  const [chosen, setChosen] = useState(0);
-  const [opinion, setOpinion] = useState<Opinion | null>(null);
+  const [name, setName] = useState("");
+  const [usage, setUsage] = useState("");
+  const [res, setRes] = useState<FindResult | null>(null);
+  const [searched, setSearched] = useState({ name: "", usage: "" });
   const [loading, setLoading] = useState(false);
-  const [writing, setWriting] = useState(false);
   const [error, setError] = useState("");
-  // 관세청 UNI-PASS 품목분류사례(품명으로 즉시 조회)와 선택한 사례로 만든 물품설명서
-  const [clip, setClip] = useState<{ total: number; items: ClipCaseRef[]; usedQuery?: string } | null>(null);
-  const [clipLoading, setClipLoading] = useState(false);
-  const [clipError, setClipError] = useState("");
+  // 사례를 골라 만든 사전심사 물품설명서
   const [goods, setGoods] = useState<GoodsDesc | null>(null);
-  const [goodsFor, setGoodsFor] = useState<string | null>(null); // 작성 중이거나 작성된 사례번호
+  const [goodsFor, setGoodsFor] = useState<string | null>(null);
   const [goodsLoading, setGoodsLoading] = useState(false);
   const [goodsMode, setGoodsMode] = useState<"ai" | "template">("template");
 
-  const set = (k: keyof ClassifyInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
-
-  async function searchCases() {
-    const q = form.name.trim();
-    if (!q) {
-      setClipError("품명을 입력해 주세요.");
-      return;
-    }
-    setClipLoading(true);
-    setClipError("");
-    setClip(null);
+  async function find(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setLoading(true);
+    setError("");
+    setRes(null);
     setGoods(null);
     setGoodsFor(null);
     try {
-      const r = await fetch(`/api/clip?q=${encodeURIComponent(q)}&u=${encodeURIComponent(form.usage.trim())}`);
+      const r = await fetch("/api/classify/find", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, usage }) });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j.ok) throw new Error(j.error || "사례 조회에 실패했습니다.");
-      setClip({ total: j.total, items: j.items, usedQuery: j.usedQuery });
+      if (!r.ok) throw new Error(j.error || "조회에 실패했습니다.");
+      setRes(j);
+      setSearched({ name: name.trim(), usage: usage.trim() });
     } catch (err) {
-      setClipError(err instanceof Error ? err.message : "사례 조회에 실패했습니다.");
+      setError(err instanceof Error ? err.message : "조회에 실패했습니다.");
     } finally {
-      setClipLoading(false);
+      setLoading(false);
     }
   }
 
@@ -56,8 +44,9 @@ export default function ClassifyPage() {
     setGoods(null);
     setError("");
     try {
-      const extra = [form.usage && `용도: ${form.usage}`, form.material && `재질·성분: ${form.material}`, form.structure && `구조·기능: ${form.structure}`, form.spec && `규격·모델: ${form.spec}`, form.extra].filter(Boolean).join(" / ");
-      const r = await fetch("/api/classify/goods", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productName: form.name, extra, chosen: c, related: clip?.items ?? [] }) });
+      const related = res?.candidates.flatMap((k) => k.cases) ?? [];
+      const extra = searched.usage ? `용도: ${searched.usage}` : "";
+      const r = await fetch("/api/classify/goods", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productName: searched.name, extra, chosen: c, related }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "물품설명서 작성에 실패했습니다.");
       setGoods(j.goods);
@@ -83,117 +72,92 @@ export default function ClassifyPage() {
     a.click();
   }
 
-  async function run(e: React.FormEvent) {
-    e.preventDefault();
-    void searchCases(); // 사례는 AI 분석을 기다리지 않고 바로 보여준다
-    setLoading(true);
-    setError("");
-    setRes(null);
-    setOpinion(null);
-    setChosen(0);
-    try {
-      const r = await fetch("/api/classify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || "분석에 실패했습니다.");
-      setRes(j);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "분석에 실패했습니다.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function makeOpinion() {
-    if (!res) return;
-    setWriting(true);
-    setError("");
-    try {
-      const r = await fetch("/api/classify/opinion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...res, chosen }) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || "의견서 작성에 실패했습니다.");
-      setOpinion(j.opinion);
-      setTimeout(() => document.getElementById("opinion")?.scrollIntoView({ behavior: "smooth" }), 50);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "의견서 작성에 실패했습니다.");
-    } finally {
-      setWriting(false);
-    }
-  }
-
-  async function download() {
-    const r = await fetch("/api/classify/docx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ opinion }) });
-    if (!r.ok) {
-      setError("파일 생성에 실패했습니다.");
-      return;
-    }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(await r.blob());
-    a.download = "품목분류_분류의견서.docx";
-    a.click();
-  }
-
-  const c = res?.analysis.candidates[chosen];
-  const en = res?.enriched[chosen];
-
   return (
     <main className="cls">
       <h1>AI 품목분류</h1>
-      <p className="sub">품명과 용도만 대략 적으면 관세청 UNI-PASS에서 비슷한 품목분류사례를 찾아 줍니다. 사례를 고르면 그 사례를 참고해 사전심사 물품설명서를 작성합니다.</p>
+      <p className="sub">품명과 용도를 한글이나 영문으로 대략 적으면, 관세청 품목분류사례를 근거로 HS코드 후보를 찾고 뒷받침하는 한국 사례와 미국 CBP 검색 링크를 보여줍니다.</p>
 
-      <form className="cls-form" onSubmit={(e) => { e.preventDefault(); void searchCases(); }} style={{ padding: 28, gap: 18 }}>
+      <form className="cls-form" onSubmit={find} style={{ padding: 28, gap: 18 }}>
         <label style={{ fontSize: 15 }}>
-          품명
-          <input value={form.name} onChange={set("name")} placeholder="예: 도로녹화 카메라" required style={{ fontSize: 20, padding: "16px 18px" }} />
+          품명 <span className="cls-meta">(한글·영문)</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 도로녹화 카메라 / vehicle dash camera" required style={{ fontSize: 20, padding: "16px 18px" }} />
         </label>
         <label style={{ fontSize: 15 }}>
-          용도 <span className="cls-meta">(선택 · 사례가 안 나올 때 도움이 됩니다)</span>
-          <input value={form.usage} onChange={set("usage")} placeholder="예: 차량 주행 영상 녹화" style={{ fontSize: 18, padding: "14px 18px" }} />
+          용도 <span className="cls-meta">(한글·영문 · 적을수록 정확해집니다)</span>
+          <input value={usage} onChange={(e) => setUsage(e.target.value)} placeholder="예: 차량 주행 영상 녹화 / recording driving video" style={{ fontSize: 18, padding: "14px 18px" }} />
         </label>
-        <button className="cls-btn" disabled={clipLoading} style={{ fontSize: 18, padding: "16px 20px" }}>
-          {clipLoading ? "찾는 중…" : "유사 분류사례 찾기"}
+        <button className="cls-btn" disabled={loading} style={{ fontSize: 18, padding: "16px 20px" }}>
+          {loading ? "HS코드 찾는 중…" : "HS코드 분류하기"}
         </button>
       </form>
-      {error && <p className="cls-err">{error}</p>}
+      {error && <p className="cls-err" style={{ marginTop: 16 }}>{error}</p>}
 
-      {(clip || clipError || clipLoading) && (
-        <section className="cls-card" style={{ marginTop: 20 }}>
-          <h2>유사 분류사례 · 관세청 UNI-PASS</h2>
-          {clipLoading && <p className="cls-meta">조회 중…</p>}
-          {clipError && <p className="cls-err">{clipError}</p>}
-          {clip && clip.items.length === 0 && <p className="cls-meta">유사한 품목분류 사례를 찾지 못했습니다. 더 일반적인 표현이나 영문 품명으로 다시 찾아 보세요.</p>}
-          {clip && clip.items.length > 0 && clip.usedQuery && clip.usedQuery !== form.name.trim() && <p className="cls-meta">“{form.name.trim()}”로는 사례가 없어 “{clip.usedQuery}”로 찾은 결과입니다.</p>}
-          {clip && clip.items.length > 0 && (
-            <>
+      {res && (
+        <section style={{ display: "grid", gap: 16, marginTop: 24 }}>
+          {(res.translated.name || res.translated.usage) && (
+            <p className="cls-meta">
+              영문 변환(기계번역, 참고용): {[res.translated.name, res.translated.usage].filter(Boolean).join(" / ")} — 번역이 어색하면 영문으로 직접 입력해 보세요.
+            </p>
+          )}
+          {res.candidates.length === 0 && <p className="cls-card cls-meta">유사한 품목분류사례를 찾지 못했습니다. 더 일반적인 표현이나 영문으로 다시 입력해 보세요.</p>}
+
+          {res.candidates.map((k, i) => (
+            <div key={k.hs6} className="cls-card">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0 }}>
+                  {i + 1}순위 · HS {k.hs6}
+                  {i === 0 && <span className="cls-conf high">가장 유력</span>}
+                </h2>
+                <span className="cls-meta">관련도 {k.score}% · 한국 사례 {k.caseCount}건</span>
+              </div>
+              <div style={{ height: 6, background: "var(--line)", borderRadius: 99, margin: "10px 0" }}>
+                <div style={{ width: `${k.score}%`, height: 6, background: "var(--brand)", borderRadius: 99 }} />
+              </div>
               <p className="cls-meta">
-                전체 {clip.total.toLocaleString()}건{clip.total > clip.items.length ? ` 중 상위 ${clip.items.length}건` : ""} · 비슷한 사례의 [물품설명서 작성]을 누르면 그 사례를 참고해 사전심사 물품설명서 초안을 만듭니다.
+                10단위 분포: {k.hs10.map((h) => `${h.hs} (${h.count}건)`).join(" · ")}
               </p>
+
+              <h3>한국 관세청 품목분류사례</h3>
               <ul style={{ listStyle: "none", padding: 0 }}>
-                {clip.items.map((c) => (
-                  <li key={c.rrdcNo} style={{ borderTop: "1px solid var(--line)", padding: "12px 0" }}>
+                {k.cases.map((c) => (
+                  <li key={c.rrdcNo} style={{ borderTop: "1px solid var(--line)", padding: "10px 0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <b>{c.hs}</b> · {c.name}
+                        <b>{c.hs}</b> · {c.name.slice(0, 120)}
                         <div className="cls-meta">{[c.org, c.date, c.rrdcNo].filter(Boolean).join(" · ")}</div>
                       </div>
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <a href={c.url} target="_blank" rel="noreferrer" className="cls-meta">원문</a>
-                        <button type="button" className="cls-btn" style={{ padding: "8px 14px" }} disabled={goodsLoading} onClick={() => void makeGoods(c)}>
-                          {goodsLoading && goodsFor === c.rrdcNo ? "작성 중…" : goodsFor === c.rrdcNo && goods ? "다시 작성" : "물품설명서 작성"}
+                        <a href={c.url} target="_blank" rel="noreferrer" className="cls-meta">원문 ↗</a>
+                        <button type="button" className="cls-btn" style={{ padding: "6px 12px", fontSize: 13 }} disabled={goodsLoading} onClick={() => void makeGoods(c)}>
+                          {goodsLoading && goodsFor === c.rrdcNo ? "작성 중…" : goodsFor === c.rrdcNo && goods ? "다시 작성" : "이 사례로 물품설명서"}
                         </button>
                       </div>
                     </div>
-                    {c.desc && <div style={{ fontSize: 13, marginTop: 6 }}>{c.desc.slice(0, 220)}{c.desc.length > 220 ? "…" : ""}</div>}
-                    {c.reason && <div className="cls-meta" style={{ marginTop: 4 }}>결정사유: {c.reason.slice(0, 220)}{c.reason.length > 220 ? "…" : ""}</div>}
+                    {c.reason && <div className="cls-meta" style={{ marginTop: 4 }}>결정사유: {c.reason.slice(0, 200)}{c.reason.length > 200 ? "…" : ""}</div>}
                   </li>
                 ))}
               </ul>
-            </>
+
+              <h3>미국 CBP 분류사례 (CROSS)</h3>
+              <p style={{ margin: "4px 0" }}>
+                <a href={k.crossUrl} target="_blank" rel="noreferrer">
+                  CBP CROSS에서 “{res.englishQuery || k.hs6}” 검색 ↗
+                </a>
+              </p>
+              <p className="cls-meta">미국 사례는 CBP 사이트가 외부 프로그램의 직접 조회를 허용하지 않아 검색 결과 화면으로 연결합니다. 미국 HTS는 앞 6단위가 HS와 같습니다.</p>
+            </div>
+          ))}
+
+          {res.candidates.length > 0 && (
+            <p className="cls-meta">
+              ※ 입력한 품명·용도와 관세청 사례 본문이 겹치는 정도로 후보를 추정한 참고 자료이며, 분류 확정이 아닙니다. 인용 전에 사례 원문과 호의 용어·주·해설서를 확인하세요.
+            </p>
           )}
         </section>
       )}
 
       {goods && (
-        <section id="goods" className="cls-card" style={{ marginTop: 20 }}>
+        <section id="goods" className="cls-card" style={{ marginTop: 24 }}>
           <div className="cls-op-head">
             <h2>품목분류 사전심사 물품설명서 (초안)</h2>
             <button className="cls-btn" onClick={() => void downloadGoods()}>Word 다운로드</button>
@@ -202,281 +166,7 @@ export default function ClassifyPage() {
           <GoodsEditor goods={goods} onChange={setGoods} />
         </section>
       )}
-
-      <details className="cls-card" style={{ marginTop: 28 }}>
-        <summary style={{ cursor: "pointer", fontWeight: 700 }}>고급 기능 · HS코드·세율 조회 / AI 분류 검토(근거·한국·미국 사례·분류의견서)</summary>
-        <section className="cls-card">
-          <h2>HS·세율·사례 조회</h2>
-          <HsLookup
-            onPick={(hs) => {
-              setForm((f) => ({ ...f, extra: `검토 대상 HS: ${hs.replace(/^(\d{4})(\d{2})(\d{4})$/, "$1.$2-$3")}${f.extra ? " / " + f.extra : ""}` }));
-              document.getElementById("ai-form")?.scrollIntoView({ behavior: "smooth" });
-            }}
-          />
-        </section>
-  
-  
-        <h2 className="cls-h2" id="ai-form">AI 품목분류 검토</h2>
-        <p className="cls-meta">위에 입력한 품명·용도를 그대로 사용합니다. 아래 항목은 선택이며, 적을수록 정확해지고 물품설명서에도 반영됩니다.</p>
-        <form className="cls-form" onSubmit={run}>
-          <label>
-            재질·성분
-            <input value={form.material} onChange={set("material")} placeholder="예: ABS 수지 케이스, 리튬폴리머 배터리" />
-          </label>
-          <label>
-            구조·기능·작동원리
-            <textarea rows={3} value={form.structure} onChange={set("structure")} placeholder="예: 블루투스 5.3 수신, 마이크 내장, 충전 케이스 포함" />
-          </label>
-          <div className="cls-row">
-            <label>
-              규격·형태
-              <input value={form.spec} onChange={set("spec")} placeholder="모델명, 크기, 전압 등" />
-            </label>
-            <label>
-              기타 참고사항
-              <input value={form.extra} onChange={set("extra")} placeholder="세트 구성, 수입 형태(부품/완제품) 등" />
-            </label>
-          </div>
-          <button className="cls-btn" disabled={loading || !form.name.trim()}>
-            {loading ? "AI 분석 중… (1~2분 소요)" : "AI 품목분류 검토"}
-          </button>
-        </form>
-      </details>
-
-      {res && (
-        <section className="cls-res">
-          <div className="cls-card">
-            <h2>검토 결과</h2>
-            <p>{res.analysis.summary}</p>
-            {res.analysis.missingInfo.length > 0 && (
-              <div className="cls-warn">
-                <b>판단에 더 필요한 정보</b>
-                <ul>
-                  {res.analysis.missingInfo.map((m, i) => (
-                    <li key={i}>{m}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-
-          <div className="cls-tabs">
-            {res.analysis.candidates.map((k, i) => (
-              <button key={i} className={i === chosen ? "on" : ""} onClick={() => setChosen(i)}>
-                {k.hs6} <small>{k.nameKo}</small>
-              </button>
-            ))}
-          </div>
-
-          {c && (
-            <div className="cls-card">
-              <h2>
-                {c.hs6} {c.nameKo} <span className={`cls-conf ${c.confidence}`}>확신도 {CONF[c.confidence]}</span>
-              </h2>
-              <h3>판단 근거</h3>
-              <ul>
-                {c.reasoning.map((x, i) => (
-                  <li key={i}>{x}</li>
-                ))}
-              </ul>
-              {c.gri.length > 0 && <p className="cls-meta">적용 통칙: {c.gri.join(", ")}</p>}
-              {c.excluded && (
-                <>
-                  <h3>경합 호 비교·유의점</h3>
-                  <p>{c.excluded}</p>
-                </>
-              )}
-
-              <h3>관세율·수입요건 (관세청 UNI-PASS)</h3>
-              {en?.verified ? (
-                <>
-                  <p>
-                    <b>{en.verified.hs.replace(/^(\d{4})(\d{2})(\d{4})$/, "$1.$2-$3")}</b> {en.verified.name} · 기본 {en.verified.basic ?? "-"}%
-                    {en.verified.wto && ` · WTO ${en.verified.wto}%`}
-                  </p>
-                  {en.verified.fta.length > 0 && (
-                    <details>
-                      <summary>협정세율 {en.verified.fta.length}건</summary>
-                      <p className="cls-meta">{en.verified.fta.map((f) => `${f.label} ${f.rate}%`).join(" · ")}</p>
-                    </details>
-                  )}
-                  {en.requirements ? (
-                    en.requirements.length ? (
-                      <ul>
-                        {en.requirements.map((r, i) => (
-                          <li key={i}>
-                            <b>{r.law}</b> · {r.agency} · {r.doc}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="cls-meta">세관장확인 대상 요건 없음</p>
-                    )
-                  ) : (
-                    <p className="cls-meta">{en.requirementsNote}</p>
-                  )}
-                </>
-              ) : (
-                <p className="cls-meta">{en?.requirementsNote}</p>
-              )}
-              {res.analysis.requirementsNote.length > 0 && (
-                <>
-                  <h3>수입요건 검토 참고</h3>
-                  <ul>
-                    {res.analysis.requirementsNote.map((x, i) => (
-                      <li key={i}>{x}</li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </div>
-          )}
-
-          <div className="cls-card">
-            <h2>유사 분류사례</h2>
-            <h3>한국</h3>
-            {res.analysis.koreaCases.length === 0 && (en?.domesticCases.length ?? 0) === 0 && <p className="cls-meta">확인된 사례가 없습니다.</p>}
-            <ul>
-              {res.analysis.koreaCases.map((x, i) => (
-                <li key={`a${i}`}>
-                  <CaseItem c={x} />
-                </li>
-              ))}
-              {en?.domesticCases.map((d, i) => (
-                <li key={`d${i}`}>
-                  {d.title}{" "}
-                  <span className="cls-meta">{[d.set, d.no, d.date].filter(Boolean).join(" · ")}</span>
-                </li>
-              ))}
-            </ul>
-            <h3>미국 (CBP Rulings)</h3>
-            {res.analysis.usCases.length === 0 ? (
-              <p className="cls-meta">확인된 사례가 없습니다.</p>
-            ) : (
-              <ul>
-                {res.analysis.usCases.map((x, i) => (
-                  <li key={i}>
-                    <CaseItem c={x} />
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="cls-meta">※ 사례는 AI 웹검색과 HS BOX 색인으로 수집한 것으로, 인용 전에 원문 확인이 필요합니다.</p>
-          </div>
-
-          <div className="cls-card cls-cta">
-            <div>
-              <b>품목분류 사전심사 대비 분류의견서</b>
-              <p className="cls-meta">
-                선택한 분류({c?.hs6} {c?.nameKo})를 근거로 의견서 초안을 작성합니다.
-              </p>
-            </div>
-            <button className="cls-btn" onClick={makeOpinion} disabled={writing}>
-              {writing ? "작성 중…" : "분류의견서 작성"}
-            </button>
-          </div>
-
-          {res.analysis.caveats.length > 0 && <p className="cls-meta">※ {res.analysis.caveats.join(" / ")}</p>}
-        </section>
-      )}
-
-      {opinion && (
-        <section id="opinion" className="cls-card cls-op">
-          <div className="cls-op-head">
-            <h2>{opinion.title}</h2>
-            <button className="cls-btn" onClick={download}>
-              Word 다운로드
-            </button>
-          </div>
-          <p className="cls-meta">AI 초안입니다. 관세사 검토·수정 후 사용하세요. “(신청인 기재 필요)” 항목은 직접 채워야 합니다.</p>
-          <table className="cls-tbl">
-            <tbody>
-              {opinion.goods.map((g, i) => (
-                <tr key={i}>
-                  <th>{g.label}</th>
-                  <td>{g.value}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <p>
-            <b>
-              신청 세번: {opinion.proposedHs} {opinion.proposedName}
-            </b>
-          </p>
-          {opinion.sections.map((s, i) => (
-            <div key={i}>
-              <h3>{s.heading}</h3>
-              {s.paragraphs.map((x, j) => (
-                <p key={j}>{x}</p>
-              ))}
-            </div>
-          ))}
-          {opinion.comparison?.length > 0 && (
-            <>
-              <h3>경합 호 비교</h3>
-              <table className="cls-tbl">
-                <tbody>
-                  {opinion.comparison.map((x, i) => (
-                    <tr key={i}>
-                      <th>
-                        {x.hs} {x.name}
-                      </th>
-                      <td>
-                        <b>{x.verdict}</b> — {x.reason}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
-          )}
-          {opinion.cases?.length > 0 && (
-            <>
-              <h3>관련 사례</h3>
-              <ul>
-                {opinion.cases.map((x, i) => (
-                  <li key={i}>
-                    [{x.kind}] {x.title} ({x.ref}) — {x.point}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <h3>결론</h3>
-          <p>{opinion.conclusion}</p>
-          {opinion.attachments?.length > 0 && (
-            <>
-              <h3>첨부 권장 자료</h3>
-              <ul>
-                {opinion.attachments.map((x, i) => (
-                  <li key={i}>{x}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </section>
-      )}
     </main>
-  );
-}
-
-function CaseItem({ c }: { c: { title: string; ref?: string; url?: string; summary: string; relevance?: string } }) {
-  return (
-    <>
-      {c.url ? (
-        <a href={c.url} target="_blank" rel="noreferrer">
-          {c.title}
-        </a>
-      ) : (
-        <b>{c.title}</b>
-      )}{" "}
-      {c.ref && <span className="cls-meta">{c.ref}</span>}
-      <div>
-        {c.summary}
-        {c.relevance && <span className="cls-meta"> — {c.relevance}</span>}
-      </div>
-    </>
   );
 }
 
