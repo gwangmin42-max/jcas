@@ -6,10 +6,10 @@ export const maxDuration = 300;
 export async function POST(req: NextRequest) {
   try {
     const b = (await req.json()) as ClassifyInput;
-    if (!b.name?.trim() || !b.usage?.trim()) return NextResponse.json({ error: "품명과 용도를 입력해 주세요." }, { status: 400 });
+    if (!b.name?.trim()) return NextResponse.json({ error: "품명을 입력해 주세요." }, { status: 400 });
     const input: ClassifyInput = {
       name: b.name.trim().slice(0, 300),
-      usage: b.usage.trim().slice(0, 1000),
+      usage: (b.usage ?? "").trim().slice(0, 1000),
       material: b.material?.trim().slice(0, 1000),
       structure: b.structure?.trim().slice(0, 2000),
       spec: b.spec?.trim().slice(0, 1000),

@@ -41,7 +41,7 @@ const MODEL = process.env.CLASSIFY_MODEL || "claude-opus-5-5";
 export function formatInput(i: ClassifyInput): string {
   return [
     `품명: ${i.name}`,
-    `용도: ${i.usage}`,
+    i.usage && `용도: ${i.usage}`,
     i.material && `재질·성분: ${i.material}`,
     i.structure && `구조·기능·작동원리: ${i.structure}`,
     i.spec && `규격·형태: ${i.spec}`,
@@ -272,4 +272,101 @@ export async function writeOpinion(args: { input: ClassifyInput; analysis: Analy
   ].join("\n");
   const text = await ask(OPINION_SYSTEM, `[입력 자료]\n${mat}`, { search: false, maxTokens: 16000 });
   return extractJson(text) as Opinion;
+}
+
+// ── 품목분류 사전심사 물품설명서 ───────────────────────────────
+// 양식: 5. 품목분류사전심사/품목분류사전심사_물품설명서_양식.hwp
+//  1. 물품설명서 (1 기본정보 표 / 2 형태 및 용도·구성요소 표·모듈별 상세 / 3 제조 공정 / 4 제출서류)
+//  2. 신청인의 분류의견 (개요 / 분류검토 / 관련 분류사례 표)
+export type TextSection = { heading: string; text: string }; // text는 줄바꿈으로 문단 구분
+export type GoodsDesc = {
+  title: string; // 예: [도로녹화 카메라 (모델명)]
+  basic: { name: string; spec: string; material: string; size: string; origin: string };
+  formUsage: string; // 2) 신청물품 형태 및 용도 (서술)
+  components: { name: string; func: string }[]; // [표2. 주요 구성요소]
+  details: TextSection[]; // 구성요소별 상세
+  processFlow: string; // 제조 공정 흐름
+  processSteps: TextSection[];
+  documents: string[]; // 제출서류 목록
+  opinionOverview: string; // 2. 1) 개요
+  opinionSections: TextSection[]; // 2. 2) 분류검토 ((1) 호의 용어, (2) 4단위 호 판단, (3) 소호 판단 …)
+  proposedHs: string; // 신청 세번
+  cases: { no: string; ref: string; desc: string; hs: string }[]; // [표3. 분류사례] — UNI-PASS 조회 결과로 서버가 채움
+};
+
+export type ClipCaseRef = { rrdcNo: string; hs: string; name: string; desc: string; reason: string; org: string; date: string; url: string };
+
+const GOODS_SYSTEM = `당신은 관세사입니다. 관세청 "품목분류 사전심사 신청서"에 첨부하는 "물품설명서"(1. 물품설명서, 2. 신청인의 분류의견)의 초안을 작성합니다. 사전심사 담당자가 읽는 공문서이므로 구체적이고 논리적으로, 서술은 "~입니다/~합니다" 체로 작성합니다.
+
+규칙:
+- [신청 물품]에 적힌 사실과 [참고 사례]에 적힌 내용만 사실로 사용합니다. 참고 사례는 같은 종류 물품이 어떻게 설명·분류되었는지 참고하는 용도이며, 사례의 모델명·수치·제조사·제조국을 신청 물품의 사실로 옮기지 마십시오.
+- 신청 물품의 구체 정보(모델명, 규격, 재질, 크기, 제조국, 제조 공정, 세부 부품 사양 등)를 입력에서 알 수 없으면 "기입 필요"라고 적습니다. 지어내지 마십시오. 해당 종류 물품이 일반적으로 갖는 구성요소·기능은 "일반적으로 …, 실제 사양 확인 필요"처럼 확인이 필요함을 밝혀 서술할 수 있습니다.
+- 관세율표 호의 용어, 부·류 주, 해설서 문구를 따옴표로 직접 인용해야 하는 곳은, 원문이 확실하지 않으면 인용문을 쓰지 말고 "(제OOOO호 용어·해설서 원문 확인 후 인용)"이라고 표시한 뒤 취지만 서술합니다. 사례번호·결정세번은 참고 사례에 있는 그대로만 적습니다.
+- 작동원리와 구성요소 설명은 주변기기와 연관지어 구체적으로 서술합니다(품목분류는 작동원리에 따라 달라지므로).
+
+작성 항목:
+- title: "[품명 (모델명)]" 형태. 모델명을 모르면 "[품명]"
+- basic: 물품명, 상세 규격(한 문장으로 물품의 정의), 재질, 물품 크기, 제조국. 모르면 "기입 필요"
+- formUsage: 신청물품의 형태·용도·작동 방식을 서술한 2~4문단(줄바꿈으로 구분)
+- components: 주요 구성요소와 기능 요약 표의 행(3~8개)
+- details: 구성요소별 상세 설명 섹션. heading 예 "① 본체(Main Body)", text는 구조적 형상, 내부 구성, 기능적 역할을 담은 문단들
+- processFlow: 제조 공정 흐름(예: "설계 → 부품 조달 → 조립 → 검사 → 포장")
+- processSteps: 단계별 설명. 정보가 없으면 text를 "기입 필요"로
+- documents: 이 물품에 실제로 필요한 제출서류(제조자 카탈로그, 설계도면, 사진, 매뉴얼, 인보이스 등)
+- opinionOverview: 신청 세번과 분류 취지를 요약한 개요
+- opinionSections: 최소 3개. (1) 해당 호의 용어 검토, (2) 4단위 호 판단과 경합 호가 있으면 배제 사유, (3) 4단위 호 이하 소호·10단위 판단. heading 예 "(1) 제8525호의 용어"
+- proposedHs: 신청 세번(참고 사례의 결정세번을 기준으로 하되 확신이 없으면 "기입 필요")
+
+JSON 객체 하나만 출력합니다(설명·마크다운 금지):
+{"title":"","basic":{"name":"","spec":"","material":"","size":"","origin":""},"formUsage":"","components":[{"name":"","func":""}],"details":[{"heading":"","text":""}],"processFlow":"","processSteps":[{"heading":"","text":""}],"documents":[""],"opinionOverview":"","opinionSections":[{"heading":"","text":""}],"proposedHs":""}`;
+
+const NEED = "기입 필요";
+
+// 같은 4단위 호의 사례만 [표3. 분류사례]로 쓴다. 조회된 실제 사례만 사용하며 AI가 만들지 않는다.
+function buildCases(chosen: ClipCaseRef, related: ClipCaseRef[]): GoodsDesc["cases"] {
+  const head = chosen.hs.replace(/\D/g, "").slice(0, 4);
+  const pool = [chosen, ...related.filter((r) => r.rrdcNo !== chosen.rrdcNo)].filter((r) => r.hs.replace(/\D/g, "").startsWith(head));
+  return pool.slice(0, 6).map((r) => ({
+    no: r.rrdcNo,
+    ref: [r.org, r.date].filter(Boolean).join(" ") + ` (${r.rrdcNo})`,
+    desc: (r.name || r.desc).slice(0, 200),
+    hs: r.hs,
+  }));
+}
+
+export async function writeGoodsDescription(args: { productName: string; extra?: string; chosen: ClipCaseRef; related?: ClipCaseRef[] }): Promise<GoodsDesc> {
+  const { productName, extra, chosen, related = [] } = args;
+  const mat = [
+    "[신청 물품]",
+    `품명: ${productName}`,
+    extra ? `추가 정보: ${extra}` : "추가 정보: 없음",
+    "",
+    "[참고 사례(관세청 UNI-PASS 품목분류사례)]",
+    `사례번호: ${chosen.rrdcNo}`,
+    `결정세번: ${chosen.hs}`,
+    `사례 품명: ${chosen.name}`,
+    `사례 물품설명: ${chosen.desc}`,
+    `결정사유: ${chosen.reason}`,
+    `시행: ${chosen.org} ${chosen.date}`,
+  ].join("\n");
+  const text = await ask(GOODS_SYSTEM, mat, { search: false, maxTokens: 16000 });
+  const j = extractJson(text) as Partial<GoodsDesc>;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : NEED);
+  const sections = (v: unknown): TextSection[] =>
+    Array.isArray(v) ? v.map((x) => ({ heading: str((x as TextSection)?.heading), text: str((x as TextSection)?.text) })) : [];
+  const b = (j.basic ?? {}) as Partial<GoodsDesc["basic"]>;
+  return {
+    title: str(j.title),
+    basic: { name: str(b.name), spec: str(b.spec), material: str(b.material), size: str(b.size), origin: str(b.origin) },
+    formUsage: str(j.formUsage),
+    components: Array.isArray(j.components) ? j.components.map((c) => ({ name: str(c?.name), func: str(c?.func) })) : [],
+    details: sections(j.details),
+    processFlow: str(j.processFlow),
+    processSteps: sections(j.processSteps),
+    documents: Array.isArray(j.documents) && j.documents.length ? j.documents.map(String) : [NEED],
+    opinionOverview: str(j.opinionOverview),
+    opinionSections: sections(j.opinionSections),
+    proposedHs: str(j.proposedHs),
+    cases: buildCases(chosen, related),
+  };
 }
