@@ -323,7 +323,7 @@ JSON 객체 하나만 출력합니다(설명·마크다운 금지):
 const NEED = "기입 필요";
 
 // 같은 4단위 호의 사례만 [표3. 분류사례]로 쓴다. 조회된 실제 사례만 사용하며 AI가 만들지 않는다.
-function buildCases(chosen: ClipCaseRef, related: ClipCaseRef[]): GoodsDesc["cases"] {
+export function buildCases(chosen: ClipCaseRef, related: ClipCaseRef[]): GoodsDesc["cases"] {
   const head = chosen.hs.replace(/\D/g, "").slice(0, 4);
   const pool = [chosen, ...related.filter((r) => r.rrdcNo !== chosen.rrdcNo)].filter((r) => r.hs.replace(/\D/g, "").startsWith(head));
   return pool.slice(0, 6).map((r) => ({

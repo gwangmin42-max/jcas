@@ -23,6 +23,7 @@ export default function ClassifyPage() {
   const [goods, setGoods] = useState<GoodsDesc | null>(null);
   const [goodsFor, setGoodsFor] = useState<string | null>(null); // 작성 중이거나 작성된 사례번호
   const [goodsLoading, setGoodsLoading] = useState(false);
+  const [goodsMode, setGoodsMode] = useState<"ai" | "template">("template");
 
   const set = (k: keyof ClassifyInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
 
@@ -60,6 +61,7 @@ export default function ClassifyPage() {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || "물품설명서 작성에 실패했습니다.");
       setGoods(j.goods);
+      setGoodsMode(j.mode === "ai" ? "ai" : "template");
       setTimeout(() => document.getElementById("goods")?.scrollIntoView({ behavior: "smooth" }), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : "물품설명서 작성에 실패했습니다.");
@@ -196,7 +198,7 @@ export default function ClassifyPage() {
             <h2>품목분류 사전심사 물품설명서 (초안)</h2>
             <button className="cls-btn" onClick={() => void downloadGoods()}>Word 다운로드</button>
           </div>
-          <p className="cls-meta">참고 사례 {goodsFor}를 바탕으로 한 AI 초안입니다. “기입 필요” 항목은 인보이스·카탈로그를 보고 직접 채우세요. 수정한 내용이 Word에 반영되며, 사진은 Word에서 넣습니다. 호의 용어·해설서 인용은 원문을 확인하세요.</p>
+          <p className="cls-meta">{goodsMode === "ai" ? `참고 사례 ${goodsFor}를 바탕으로 한 AI 초안입니다.` : `참고 사례 ${goodsFor}의 내용을 양식에 옮겨 담은 초안입니다(AI 미사용·무료). “※ 참고 사례” 문구와 “기입 필요” 항목은 인보이스·카탈로그를 보고 직접 고쳐 쓰세요.`} 수정한 내용이 Word에 반영되며, 사진은 Word에서 넣습니다. 호의 용어·해설서 인용은 원문을 확인하세요.</p>
           <GoodsEditor goods={goods} onChange={setGoods} />
         </section>
       )}
