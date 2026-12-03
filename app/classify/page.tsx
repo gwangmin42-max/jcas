@@ -17,7 +17,7 @@ export default function ClassifyPage() {
   const [writing, setWriting] = useState(false);
   const [error, setError] = useState("");
   // 관세청 UNI-PASS 품목분류사례(품명으로 즉시 조회)와 선택한 사례로 만든 물품설명서
-  const [clip, setClip] = useState<{ total: number; items: ClipCaseRef[] } | null>(null);
+  const [clip, setClip] = useState<{ total: number; items: ClipCaseRef[]; usedQuery?: string } | null>(null);
   const [clipLoading, setClipLoading] = useState(false);
   const [clipError, setClipError] = useState("");
   const [goods, setGoods] = useState<GoodsDesc | null>(null);
@@ -38,10 +38,10 @@ export default function ClassifyPage() {
     setGoods(null);
     setGoodsFor(null);
     try {
-      const r = await fetch(`/api/clip?q=${encodeURIComponent(q)}`);
+      const r = await fetch(`/api/clip?q=${encodeURIComponent(q)}&u=${encodeURIComponent(form.usage.trim())}`);
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.error || "사례 조회에 실패했습니다.");
-      setClip({ total: j.total, items: j.items });
+      setClip({ total: j.total, items: j.items, usedQuery: j.usedQuery });
     } catch (err) {
       setClipError(err instanceof Error ? err.message : "사례 조회에 실패했습니다.");
     } finally {
@@ -135,65 +135,31 @@ export default function ClassifyPage() {
 
   return (
     <main className="cls">
-      <h1>품목분류 검토</h1>
-      <p className="sub">HS코드·품명을 입력하면 관세율, 수입요건, 한국 분류사례를 바로 조회합니다. 아래 AI 검토는 품명·용도로 판단 근거와 한국·미국(CBP) 사례를 정리하고 사전심사용 분류의견서 초안을 작성합니다.</p>
+      <h1>AI 품목분류</h1>
+      <p className="sub">품명과 용도만 대략 적으면 관세청 UNI-PASS에서 비슷한 품목분류사례를 찾아 줍니다. 사례를 고르면 그 사례를 참고해 사전심사 물품설명서를 작성합니다.</p>
 
-      <section className="cls-card">
-        <h2>HS·세율·사례 조회</h2>
-        <HsLookup
-          onPick={(hs) => {
-            setForm((f) => ({ ...f, extra: `검토 대상 HS: ${hs.replace(/^(\d{4})(\d{2})(\d{4})$/, "$1.$2-$3")}${f.extra ? " / " + f.extra : ""}` }));
-            document.getElementById("ai-form")?.scrollIntoView({ behavior: "smooth" });
-          }}
-        />
-      </section>
-
-      <h2 className="cls-h2" id="ai-form">AI 품목분류 검토</h2>
-
-      <form className="cls-form" onSubmit={run}>
-        <label>
-          품명 *
-          <input value={form.name} onChange={set("name")} placeholder="예: 무선 블루투스 이어폰" required />
+      <form className="cls-form" onSubmit={(e) => { e.preventDefault(); void searchCases(); }} style={{ padding: 28, gap: 18 }}>
+        <label style={{ fontSize: 15 }}>
+          품명
+          <input value={form.name} onChange={set("name")} placeholder="예: 도로녹화 카메라" required style={{ fontSize: 20, padding: "16px 18px" }} />
         </label>
-        <label>
-          용도 <span className="cls-meta">(선택 · 적으면 정확해집니다)</span>
-          <input value={form.usage} onChange={set("usage")} placeholder="예: 스마트폰과 연결하여 음악 청취·통화" />
+        <label style={{ fontSize: 15 }}>
+          용도 <span className="cls-meta">(선택 · 사례가 안 나올 때 도움이 됩니다)</span>
+          <input value={form.usage} onChange={set("usage")} placeholder="예: 차량 주행 영상 녹화" style={{ fontSize: 18, padding: "14px 18px" }} />
         </label>
-        <label>
-          재질·성분
-          <input value={form.material} onChange={set("material")} placeholder="예: ABS 수지 케이스, 리튬폴리머 배터리" />
-        </label>
-        <label>
-          구조·기능·작동원리
-          <textarea rows={3} value={form.structure} onChange={set("structure")} placeholder="예: 블루투스 5.3 수신, 마이크 내장, 충전 케이스 포함" />
-        </label>
-        <div className="cls-row">
-          <label>
-            규격·형태
-            <input value={form.spec} onChange={set("spec")} placeholder="모델명, 크기, 전압 등" />
-          </label>
-          <label>
-            기타 참고사항
-            <input value={form.extra} onChange={set("extra")} placeholder="세트 구성, 수입 형태(부품/완제품) 등" />
-          </label>
-        </div>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" className="cls-btn" onClick={() => void searchCases()} disabled={clipLoading} style={{ background: "var(--accent)" }}>
-            {clipLoading ? "조회 중…" : "품명으로 사례 바로 조회"}
-          </button>
-          <button className="cls-btn" disabled={loading}>
-            {loading ? "AI 분석 중… (1~2분 소요)" : "AI 품목분류 검토"}
-          </button>
-        </div>
+        <button className="cls-btn" disabled={clipLoading} style={{ fontSize: 18, padding: "16px 20px" }}>
+          {clipLoading ? "찾는 중…" : "유사 분류사례 찾기"}
+        </button>
       </form>
       {error && <p className="cls-err">{error}</p>}
 
       {(clip || clipError || clipLoading) && (
         <section className="cls-card" style={{ marginTop: 20 }}>
-          <h2>관세청 UNI-PASS 품목분류사례 · “{form.name}”</h2>
+          <h2>유사 분류사례 · 관세청 UNI-PASS</h2>
           {clipLoading && <p className="cls-meta">조회 중…</p>}
           {clipError && <p className="cls-err">{clipError}</p>}
-          {clip && clip.items.length === 0 && <p className="cls-meta">해당 품명의 품목분류 사례가 없습니다. 더 짧거나 다른 표현(예: 영문 품명)으로 조회해 보세요.</p>}
+          {clip && clip.items.length === 0 && <p className="cls-meta">유사한 품목분류 사례를 찾지 못했습니다. 더 일반적인 표현이나 영문 품명으로 다시 찾아 보세요.</p>}
+          {clip && clip.items.length > 0 && clip.usedQuery && clip.usedQuery !== form.name.trim() && <p className="cls-meta">“{form.name.trim()}”로는 사례가 없어 “{clip.usedQuery}”로 찾은 결과입니다.</p>}
           {clip && clip.items.length > 0 && (
             <>
               <p className="cls-meta">
@@ -234,6 +200,46 @@ export default function ClassifyPage() {
           <GoodsEditor goods={goods} onChange={setGoods} />
         </section>
       )}
+
+      <details className="cls-card" style={{ marginTop: 28 }}>
+        <summary style={{ cursor: "pointer", fontWeight: 700 }}>고급 기능 · HS코드·세율 조회 / AI 분류 검토(근거·한국·미국 사례·분류의견서)</summary>
+        <section className="cls-card">
+          <h2>HS·세율·사례 조회</h2>
+          <HsLookup
+            onPick={(hs) => {
+              setForm((f) => ({ ...f, extra: `검토 대상 HS: ${hs.replace(/^(\d{4})(\d{2})(\d{4})$/, "$1.$2-$3")}${f.extra ? " / " + f.extra : ""}` }));
+              document.getElementById("ai-form")?.scrollIntoView({ behavior: "smooth" });
+            }}
+          />
+        </section>
+  
+  
+        <h2 className="cls-h2" id="ai-form">AI 품목분류 검토</h2>
+        <p className="cls-meta">위에 입력한 품명·용도를 그대로 사용합니다. 아래 항목은 선택이며, 적을수록 정확해지고 물품설명서에도 반영됩니다.</p>
+        <form className="cls-form" onSubmit={run}>
+          <label>
+            재질·성분
+            <input value={form.material} onChange={set("material")} placeholder="예: ABS 수지 케이스, 리튬폴리머 배터리" />
+          </label>
+          <label>
+            구조·기능·작동원리
+            <textarea rows={3} value={form.structure} onChange={set("structure")} placeholder="예: 블루투스 5.3 수신, 마이크 내장, 충전 케이스 포함" />
+          </label>
+          <div className="cls-row">
+            <label>
+              규격·형태
+              <input value={form.spec} onChange={set("spec")} placeholder="모델명, 크기, 전압 등" />
+            </label>
+            <label>
+              기타 참고사항
+              <input value={form.extra} onChange={set("extra")} placeholder="세트 구성, 수입 형태(부품/완제품) 등" />
+            </label>
+          </div>
+          <button className="cls-btn" disabled={loading || !form.name.trim()}>
+            {loading ? "AI 분석 중… (1~2분 소요)" : "AI 품목분류 검토"}
+          </button>
+        </form>
+      </details>
 
       {res && (
         <section className="cls-res">

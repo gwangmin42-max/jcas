@@ -58,3 +58,18 @@ export async function searchClipCases(q: { hs?: string; word?: string; limit?: n
     })),
   };
 }
+
+// 품명(과 용도)을 러프하게 적어도 유사 사례가 나오도록, 결과가 없으면 단어를 줄여가며 다시 조회한다.
+// 순서: 품명 전체 → 품명의 단어(긴 것부터) → 용도의 단어(긴 것부터). 처음 결과가 나온 검색어를 쓴다.
+export async function searchClipSmart(name: string, usage = "", limit = 10): Promise<{ total: number; items: ClipCase[]; usedQuery: string }> {
+  const words = (s: string) =>
+    Array.from(new Set(s.split(/[\s,/·()]+/).map((w) => w.trim()).filter((w) => w.length >= 2))).sort((a, b) => b.length - a.length);
+  const tries = Array.from(new Set([name.trim(), ...words(name), ...words(usage)].filter(Boolean))).slice(0, 6);
+  let last = { total: 0, items: [] as ClipCase[], usedQuery: tries[0] ?? name };
+  for (const word of tries) {
+    const r = await searchClipCases({ word, limit });
+    last = { ...r, usedQuery: word };
+    if (r.items.length > 0) return last;
+  }
+  return last;
+}
